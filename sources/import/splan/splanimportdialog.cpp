@@ -138,8 +138,9 @@ SplanImportDialog::SplanImportDialog(QWidget *parent, Kind kind) :
 	auto *intro = new QLabel(
 			wscad
 			? tr("Reads a WSCAD project (the project folder with "
-			     "Database/WSCAD6.db and the .wsELD schematic pages, "
-			     "WSCAD ELECTRIX / SUITE 6 and later) and turns it "
+			     "Database/WSCAD6.db or WSCAD6.MDB and the .wsELD "
+			     "schematic pages, WSCAD ELECTRIX / SUITE 6 and "
+			     "later) and turns it "
 			     "into an editable QElectroTech project: every "
 			     "schematic page a folio with its frame and title "
 			     "block, every symbol an element with its terminals, "
@@ -314,8 +315,9 @@ QString SplanImportDialog::defaultTarget(const QString &source, Kind kind)
 
 /**
 	@brief SplanImportDialog::wscadProjectFolder
-	A WSCAD project is a folder with Database/WSCAD6.db; @p path may be
-	the folder, a page file in it (.wsELD ...), the Database folder or the
+	A WSCAD project is a folder with Database/WSCAD6.db (ELECTRIX, SQLite)
+	or Database/WSCAD6.MDB (older SUITE, Access); @p path may be the
+	folder, a page file in it (.wsELD ...), the Database folder or the
 	database itself.
 */
 QString SplanImportDialog::wscadProjectFolder(const QString &path)
@@ -323,12 +325,17 @@ QString SplanImportDialog::wscadProjectFolder(const QString &path)
 	if (path.isEmpty()) return QString();
 	const QFileInfo fi(path);
 	QDir dir = fi.isDir() ? QDir(fi.absoluteFilePath()) : fi.absoluteDir();
-	const QString db = QStringLiteral("Database/WSCAD6.db");
+	const auto has = [&dir](const char *name) {
+		return QFileInfo(dir.filePath(QStringLiteral("Database/") + name)).isFile();
+	};
+	const auto hasDatabase = [&has]() {
+		return has("WSCAD6.db") || has("WSCAD6.MDB") || has("WSCAD6.mdb");
+	};
 	if (dir.dirName().compare(QStringLiteral("Database"),
 				  Qt::CaseInsensitive) == 0
-		&& !QFileInfo(dir.filePath(db)).isFile())
+	&& !hasDatabase())
 		dir.cdUp();
-	if (!QFileInfo(dir.filePath(db)).isFile()) return QString();
+	if (!hasDatabase()) return QString();
 	return QDir::cleanPath(dir.absolutePath());
 }
 
@@ -415,7 +422,7 @@ bool SplanImportDialog::chooseSource()
 		const QString folder = QFileDialog::getExistingDirectory(
 					this,
 					tr("Choose the WSCAD project folder (with "
-					   "Database/WSCAD6.db)"),
+					   "Database/WSCAD6.db or WSCAD6.MDB)"),
 					dir);
 		if (folder.isEmpty()) return false;
 		setSource(folder);
@@ -489,7 +496,7 @@ void SplanImportDialog::updateButtons()
 				: tr("Choose the sPlan schematic (.spl8).");
 	else if (m_kind == Kind::Wscad && wscadProjectFolder(source).isEmpty())
 		missing = tr("%1 is not a WSCAD project folder "
-			     "(Database/WSCAD6.db is missing).").arg(source);
+			     "(Database/WSCAD6.db or WSCAD6.MDB is missing).").arg(source);
 	else if (m_kind == Kind::Splan && !QFileInfo(source).isFile())
 		missing = tr("The sPlan schematic %1 does not exist.").arg(source);
 	else if (m_target->text().trimmed().isEmpty())

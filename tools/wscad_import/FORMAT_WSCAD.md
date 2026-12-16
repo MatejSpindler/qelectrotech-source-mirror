@@ -47,7 +47,9 @@ project goes to `<project folder>/QET/<folder name>.qet`; next to it
 `<name>_connections.csv`.
 
 Requirements: Python 3.10 or newer with the package `cryptography` (or
-`pycryptodome`) for AES; a QElectroTech built with scripting, as for the
+`pycryptodome`) for AES; a project with an Access database (`WSCAD6.MDB`,
+older SUITE) also needs the package `access_parser`. A QElectroTech built
+with scripting, as for the
 sPlan import (`tools/splan_import/README.md`). The elements made from the
 WSCAD symbols live only in the project: the program writes them into a
 temporary folder next to the target, QElectroTech embeds them, and the
@@ -65,10 +67,10 @@ redistributed unless that source allows it.
 
 | File | Content |
 |---|---|
-| `Database/WSCAD6.db` | SQLite: the logical view (pages, symbols, terminals, connections, potentials, cable cores, texts) |
+| `Database/WSCAD6.db` (ELECTRIX) or `Database/WSCAD6.MDB` (older SUITE) | the logical view (pages, symbols, terminals, connections, potentials, cable cores, texts): SQLite, in older projects a Microsoft Access (Jet) database with the same tables and columns |
 | `<structure>_<name>.<no>.wsELD` | a schematic page (e.g. `=A1+ST_Plan.0001.wsELD`) |
 | `.wsFLD`, `.wsCBD`, `.wsTEC`, `.wsCBC`, `.wsPLC`, … | fluid, cabinet, terminal, cable, PLC pages and reports (not imported) |
-| `PRJDATA6.db`, `article.db` | project properties, the articles of the project (not read) |
+| `PRJDATA6.db` / `PRJDATA6.MDB`, `article.db` / `article.mdb` | project properties, the articles of the project (not read) |
 
 ## Page file (.wsELD and the other .ws* pages)
 
@@ -174,6 +176,25 @@ separated by `#|#`: 1 bit addressing, 3 prefix per language
 "E0.7"; without bit addressing "AEW1".
 
 ## Database (WSCAD6.db)
+
+Older SUITE projects keep the same tables and columns in a Microsoft Access
+(Jet) database, `Database/WSCAD6.MDB`, read with the package `access_parser`
+(class `JetDatabase`). Two things are worth knowing about that file:
+
+- a table there can have deleted columns: the definition counts the kept
+  columns (`column_count`) and all column slots (`next_column_id`) apart,
+  and the null bitmap of a record has a bit for every slot. The parser
+  sizes the bitmap with the kept count, so in a table with deleted columns
+  (`Symbol` keeps 19 of 25 slots) the first columns (`SymbolID`, `ParentID`)
+  and the texts after the fixed ones (`BMK` …) come out as null until the
+  count is set to the slots.
+- texts with letters outside Latin-1 can come out with their UTF-16 code
+  as two characters (`Č` as `\x0c\x01`): an `access_parser` quirk, seen in
+  a Slovenian project.
+
+In the Access `Symbol` table the aspect columns `AspF`/`AspL` are empty
+(the plant and location stay in the page); the `Connection` and `Pin` rows
+are the same as in SQLite.
 
 | Table | Columns (excerpt) |
 |---|---|
