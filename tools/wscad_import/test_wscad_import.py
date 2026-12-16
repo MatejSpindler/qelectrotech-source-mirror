@@ -321,6 +321,49 @@ class Database(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 W.Project(d)
 
+    def test_jet_database(self):
+        """A project with the Access database (WSCAD6.MDB, older SUITE):
+        the same rows through the same accessors."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "Database"))
+            open(os.path.join(d, "Database", "WSCAD6.MDB"), "wb").close()
+            open(os.path.join(d, "=A1+ST_Plan.0001.wsELD"), "wb").close()
+            tables = {
+                "Page": {"PageID": [1], "FileName": ["=A1+ST_PLAN.0001.WSELD"],
+                         "FileType": ["wsELD"], "Ref": ["=A1+ST"], "Width": [297.0],
+                         "Height": [210.0], "AspF": [""], "AspL": [""]},
+                "Symbol": {"SymbolID": [11], "ParentID": [0], "ItemType": [1],
+                           "BMK": ["=A1+ST-Q1"], "PageID": [1], "x": [8.75], "y": [5.0]},
+                "Pin": {"SymbolID": [11], "PinID": [1], "Name": [""], "Number": ["2"],
+                        "x": [1.25], "y": [5.0]},
+                "Connection": {"SymbolID1": [11], "Pin1": [1], "SymbolID2": [21],
+                               "Pin2": [1], "PageID": [1], "Colorcode": ["BK"],
+                               "Dimension": ["1.5"], "Potential": ["L1"], "WireName": [None],
+                               "WireType": [None], "CableID": [0]},
+                "Data": {"ID": [11], "Type": [57], "Data": ["ART-1"]},
+            }
+
+            class Stub(W.JetDatabase):
+                def __init__(self, path):
+                    self._tables = tables
+
+            saved = W.JetDatabase
+            W.JetDatabase = Stub
+            try:
+                P = W.Project(d)
+            finally:
+                W.JetDatabase = saved
+            try:
+                self.assertEqual([s["name"] for s in P.schematic_pages()],
+                                 ["=A1+ST_PLAN.0001.WSELD"])
+                self.assertEqual(P.symbols()[11]["tag"], "=A1+ST-Q1")
+                self.assertEqual(P.terminals()[(11, 1)], ("", "2", 1.25, 5.0))
+                # a text the table has none of reads as the empty string
+                self.assertEqual(P.connections()[0]["WireName"], "")
+                self.assertEqual(P.articles()[11], {"article": "ART-1"})
+            finally:
+                P.close()
+
 
 @unittest.skipUnless(HAVE_AES, "the Python package cryptography is not installed")
 class Layout(unittest.TestCase):

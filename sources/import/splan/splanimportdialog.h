@@ -37,9 +37,9 @@ class QPushButton;
 	  connections, laid out on the grid
 	  (tools/splan_import/splan_to_qet.py);
 	- "File > Import WSCAD project": a WSCAD project folder
-	  (Database/WSCAD6.db and the .wsELD schematic pages, WSCAD ELECTRIX /
-	  SUITE 6.x and later) as an editable QElectroTech project with the
-	  same pages, symbols, wires and cross references
+	  (Database/WSCAD6.db or WSCAD6.MDB and the .wsELD schematic pages,
+	  WSCAD ELECTRIX / SUITE 6.x and later) as an editable QElectroTech
+	  project with the same pages, symbols, wires and cross references
 	  (tools/wscad_import/wscad_to_qet.py).
 
 	The dialog finds the program and a Python that can run it, starts it
@@ -74,7 +74,7 @@ class SplanImportDialog : public QDialog
 		static QString defaultTarget(const QString &source,
 					     Kind kind = Kind::Splan);
 		/// the WSCAD project folder of @p path (the folder, a page in
-		/// it, its Database folder or Database/WSCAD6.db), or empty
+		/// it, its Database folder or the database), or empty
 		static QString wscadProjectFolder(const QString &path);
 		/// the command line for the program; @p collection: keep the
 		/// elements the import makes in the user collection

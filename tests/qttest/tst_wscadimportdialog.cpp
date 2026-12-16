@@ -16,7 +16,8 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 // File > Import WSCAD project: the sPlan import dialog in its WSCAD kind.
-// A WSCAD project is a folder with Database/WSCAD6.db; the folder, a page in
+// A WSCAD project is a folder with Database/WSCAD6.db (ELECTRIX) or
+// Database/WSCAD6.MDB (older SUITE, Access); the folder, a page in
 // it or the database lead to the same project; the program gets the folder,
 // the target and --pdf; its progress steps read as text; the menu has the
 // command. The translation itself (tools/wscad_import) has its own tests.
@@ -39,6 +40,7 @@ class TestWscadImportDialog : public QObject
 
 	QTemporaryDir m_dir;
 	QString m_project;	///< a WSCAD project folder with a space in its name
+	QString m_old_project;	///< the same with the Access database (WSCAD6.MDB)
 
 	/// the "Keep the elements … in the user collection" box of @p dialog
 	static QCheckBox *collectionBox(const QDialog &dialog)
@@ -62,6 +64,15 @@ class TestWscadImportDialog : public QObject
 			QFile page(m_project + QStringLiteral("/=A1+ST_Plan.0001.wsELD"));
 			QVERIFY(page.open(QIODevice::WriteOnly));
 			page.close();
+			m_old_project = QDir(m_dir.path()).filePath(
+							QStringLiteral("Old project"));
+			QVERIFY(QDir().mkpath(m_old_project + QStringLiteral("/Database")));
+			QFile mdb(m_old_project + QStringLiteral("/Database/WSCAD6.MDB"));
+			QVERIFY(mdb.open(QIODevice::WriteOnly));
+			mdb.close();
+			QFile old_page(m_old_project + QStringLiteral("/=A1+ST_Plan.0001.wsELD"));
+			QVERIFY(old_page.open(QIODevice::WriteOnly));
+			old_page.close();
 		}
 
 		void projectFolderFromFolderPageOrDatabase()
@@ -78,6 +89,17 @@ class TestWscadImportDialog : public QObject
 			QCOMPARE(D::wscadProjectFolder(
 					 m_project + QStringLiteral("/Database")),
 				 folder);
+			const QString old_folder = QDir::cleanPath(m_old_project);
+			QCOMPARE(D::wscadProjectFolder(m_old_project), old_folder);
+			QCOMPARE(D::wscadProjectFolder(
+					 m_old_project + QStringLiteral("/=A1+ST_Plan.0001.wsELD")),
+				 old_folder);
+			QCOMPARE(D::wscadProjectFolder(
+					 m_old_project + QStringLiteral("/Database/WSCAD6.MDB")),
+				 old_folder);
+			QCOMPARE(D::wscadProjectFolder(
+					 m_old_project + QStringLiteral("/Database")),
+				 old_folder);
 			QVERIFY(D::wscadProjectFolder(m_dir.path()).isEmpty());
 			QVERIFY(D::wscadProjectFolder(QString()).isEmpty());
 		}
@@ -152,6 +174,10 @@ class TestWscadImportDialog : public QObject
 			QCOMPARE(QDir::fromNativeSeparators(edits.at(1)->text()),
 				 SplanImportDialog::defaultTarget(
 					 m_project, SplanImportDialog::Kind::Wscad));
+			dialog.setSource(m_old_project + QStringLiteral("/Database/WSCAD6.MDB"));
+			QCOMPARE(QDir::fromNativeSeparators(edits.at(1)->text()),
+				 SplanImportDialog::defaultTarget(
+					 m_old_project, SplanImportDialog::Kind::Wscad));
 			QPushButton *start = nullptr;
 			for (QPushButton *b : dialog.findChildren<QPushButton *>())
 				if (b->text() == QStringLiteral("Import")) start = b;
