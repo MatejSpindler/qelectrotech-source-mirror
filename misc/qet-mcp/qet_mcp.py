@@ -1637,6 +1637,10 @@ OPS = {
     # "routed", or "no-route" when there is none, the path then unchanged.
     "route_conductor":  ("routeConductor",      [("folio", "folio"), ("element", "elmt"),
                                                  ("terminal", "term")]),
+    # Routes several wires of one folio together, e.g. L1, L2 and L3 to the
+    # same loads: every order is tried and the one with the fewest crossings
+    # kept, as one undo step. "conductors" are the wires' uuids (qet_conductors).
+    "route_conductors": ("routeConductorsByUuid", [("folio", "folio"), ("conductors", "list")]),
     # The path a drawing gave the wire, through its corners ("x,y;x,y",
     # scene coordinates, from "from"): an importer keeps the source's
     # routing. "set", or "kept" when the corners do not make horizontal
@@ -1857,7 +1861,8 @@ ROUTE_MODES = ["default", "avoid"]
 
 # Routing arrived after the other drawing verbs, so it is required only by
 # an edit that routes: every other edit still runs on a build without it.
-_ROUTE_METHODS = {"routeConductor", "routeConductorBetween", "setConductorPathBetween"}
+_ROUTE_METHODS = {"routeConductor", "routeConductorBetween", "routeConductorsByUuid",
+                 "setConductorPathBetween"}
 
 # Accepted by set_conductor. The names are the project file's own, so what
 # a script sets is what qet_conductors reports back.
@@ -2215,6 +2220,17 @@ def _build_script(operations: list, output: str) -> str:
                              f"expected one of {', '.join(ROUTE_MODES)}")
         if name == "route_conductor":
             uuid_methods.add("routeConductor")
+        if name == "route_conductors":
+            wires = op.get("conductors")
+            if (not isinstance(wires, list) or not wires
+                    or not all(isinstance(w, str) and _UUID_RE.fullmatch(w) for w in wires)):
+                raise ValueError(f"operation {i}: \"conductors\" must be a non-empty list of "
+                                 f"conductor uuids (qet_conductors), got {wires!r}")
+            if len(wires) > ROUTE_GROUP_MAX:
+                raise ValueError(f"operation {i}: route_conductors takes at most "
+                                 f"{ROUTE_GROUP_MAX} wires "
+                                 f"(got {len(wires)}); route the rest in another op")
+            uuid_methods.add("routeConductorsByUuid")
         if name == "set_conductor_path":
             uuid_methods.add("setConductorPathBetween")
         if route == "avoid":
@@ -2370,6 +2386,11 @@ def _build_script(operations: list, output: str) -> str:
                          f"JSON.stringify({{kind: 'op_note', index: {i}, note: 'the corners do "
                          f"not make horizontal and vertical segments; the conductor keeps its "
                          f"path'}}));")
+        if name == "route_conductors":
+            lines.append(f"  if (v{i} === 'no-route') qet.log({_js(_MARKER)} + "
+                         f"JSON.stringify({{kind: 'op_note', index: {i}, note: 'no order of the "
+                         f"wires could be routed around the symbols; the wires keep their "
+                         f"paths'}}));")
         if name == "route_conductor":
             lines.append(f"  if (v{i} === 'no-route') qet.log({_js(_MARKER)} + "
                          f"JSON.stringify({{kind: 'op_note', index: {i}, note: 'no route "
@@ -3088,6 +3109,7 @@ def tool_check(binary: str, project: str, checks: list | None = None,
 # here. Nothing is saved.
 
 LAYOUT_STYLES = ["auto", "iec", "nfpa"]
+ROUTE_GROUP_MAX = 12        # most wires one route_conductors op takes
 LAYOUT_GRID = 10.0           # Diagram::xGrid / yGrid
 LAYOUT_RULES = {
     "avoidable_bend": {
@@ -3151,6 +3173,15 @@ LAYOUT_RULES = {
         "severity": "info",
         "note": "Two wires cross. Counted so two drafts can be compared; some "
                 "crossings cannot be avoided, so they do not lower the score.",
+    },
+    "crossing_at_symbol": {
+        "severity": "info",
+        "note": "Wires that leave the same symbol cross each other, as three phases "
+                "do when they are routed one at a time in the wrong order. \"fix\" "
+                "is one route_conductors call: it routes them together and keeps "
+                "the order with the fewest crossings. Check again afterwards: when a "
+                "crossing cannot be avoided, the wires still cross. The edit writes a "
+                "new file, so the original stays. A crossing does not lower the score.",
     },
     "neighbours_out_of_line": {
         "severity": "warning",
@@ -3647,6 +3678,16 @@ def _layout_folio(data: dict, max_shift: float) -> dict:
                 dirty_symbols.update((s["uuid"], t["uuid"]))
 
     crossings = 0
+    # Wires that cross and have a symbol in common, joined into groups.
+    group_of = {}
+
+    def group_root(k):
+        while group_of.setdefault(k, k) != k:
+            group_of[k] = group_of[group_of[k]]
+            k = group_of[k]
+        return k
+
+    group_ends = {}
     for i, w in enumerate(wires):
         sw = list(zip(w["pts"], w["pts"][1:]))
         for v in wires[i + 1:]:
@@ -3656,6 +3697,25 @@ def _layout_folio(data: dict, max_shift: float) -> dict:
                 crossings += n
                 add("crossing", conductors=[w["uuid"], v["uuid"]], count=n,
                     note=LAYOUT_RULES["crossing"]["note"])
+                shared = (set(w["ends"]) & set(v["ends"])) - {""}
+                if shared and w["uuid"] and v["uuid"]:
+                    group_of[group_root(w["uuid"])] = group_root(v["uuid"])
+                    group_ends.setdefault(w["uuid"], set()).update(shared)
+                    group_ends.setdefault(v["uuid"], set()).update(shared)
+
+    groups = {}
+    for u in group_ends:
+        groups.setdefault(group_root(u), []).append(u)
+    for members in groups.values():
+        # route_conductors takes at most ROUTE_GROUP_MAX wires; a larger
+        # tangle is reported with no fix rather than a partial one.
+        members.sort()
+        ends = sorted(set().union(*(group_ends[u] for u in members)))
+        fix = ({"op": "route_conductors", "folio": folio, "conductors": members}
+               if len(members) <= ROUTE_GROUP_MAX else None)
+        add("crossing_at_symbol", conductors=members, elements=ends,
+            note=LAYOUT_RULES["crossing_at_symbol"]["note"],
+            **({"fix": fix} if fix else {}))
 
     _house_style_rules(symbols, wires, add, dirty_symbols)
     # Pairs another rule already speaks for: joined by a wire of their own
@@ -3961,6 +4021,7 @@ def _layout_answer(folios: list, style: str, limit: int) -> dict:
             "overlaps": count["overlapping_symbols"],
             "off_grid": count["off_grid"],
             "crossings": sum(f["crossings"] for f in folios),
+            "crossings_at_symbols": count["crossing_at_symbol"],
             "labels_on_wires": count["label_on_wire"],
             "four_way_junctions": count["four_way_junction"],
             "misaligned_branches": count["misaligned_branch"],

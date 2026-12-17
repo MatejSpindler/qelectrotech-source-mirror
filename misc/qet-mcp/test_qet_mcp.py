@@ -351,6 +351,23 @@ class EditValidation(unittest.TestCase):
             self.build([{"op": "add_conductor", "folio": 0, "from": E, "from_terminal": 1,
                          "to": F, "to_terminal": 0, "route": "around"}])
 
+    def test_route_conductors_op(self):
+        """route_conductors hands the wires' uuids to routeConductorsByUuid,
+        requires it only in an edit that uses it, and makes a missing route
+        a note, not a failure."""
+        U = ["{31111111-2222-4333-8444-555555555555}", "{41111111-2222-4333-8444-555555555555}"]
+        plain = self.build([{"op": "route_conductor", "folio": 0, "conductor": U[0]}])
+        self.assertNotIn("routeConductorsByUuid", plain)
+        s = self.build([{"op": "route_conductors", "folio": 2, "conductors": U}])
+        self.assertIn(f"qet.routeConductorsByUuid(2, {json.dumps(U)})", s)
+        self.assertIn('"routeConductorsByUuid"', s)
+        self.assertIn("if (v0 === 'no-route')", s)
+        for bad in ([], "x", ["W1"], U + ["{51111111-2222-4333-8444-555555555555}"] * 11):
+            with self.assertRaisesRegex(ValueError, "conductors|at most 12"):
+                self.build([{"op": "route_conductors", "folio": 0, "conductors": bad}])
+        with self.assertRaisesRegex(ValueError, "non-empty list of conductor uuids"):
+            self.build([{"op": "route_conductors", "folio": 0}])
+
     def test_set_conductor_path_op(self):
         """set_conductor_path hands the corners to setConductorPathBetween,
         requires it only in an edit that uses it, and makes a path the
@@ -449,6 +466,8 @@ class EditValidation(unittest.TestCase):
                                              "dx": 10, "dy": 0}],
             "route_conductor": el + [{"op": "route_conductor", "folio": "$f", "element": "$e",
                                       "terminal": 0}],
+            "route_conductors": el + [{"op": "route_conductors", "folio": "$f",
+                                       "conductors": ["{31111111-2222-4333-8444-555555555555}"]}],
             "set_conductor_path": two + [{"op": "set_conductor_path", "folio": "$f", "from": "$e",
                                           "from_terminal": 0, "to": "$e2", "to_terminal": 1,
                                           "corners": "100,40;100,80"}],
@@ -1588,6 +1607,41 @@ class LayoutRules(unittest.TestCase):
         t = _wire("T", "A", "E", [(0, 50), (0, 200)])            # meets H at its end
         r = self.folio([], [h, v, t])
         self.assertEqual(r["crossings"], 1)
+
+    def test_wires_crossing_at_one_symbol_get_one_group_fix(self):
+        # three phases leave A and two of them cross on the way to B
+        u = ["{00000000-0000-4000-8000-00000000000%d}" % n for n in (1, 2, 3, 4)]
+        a = _wire(u[0], "A", "B", [(0, 50), (200, 50)])
+        b = _wire(u[1], "A", "C", [(0, 70), (100, 70), (100, 0)])      # crosses a
+        c = _wire(u[2], "A", "D", [(0, 90), (300, 90)])                # crosses nothing
+        r = self.folio([], [a, b, c])
+        [f] = [f for f in r["findings"] if f["rule"] == "crossing_at_symbol"]
+        self.assertEqual(f["conductors"], sorted(u[:2]))
+        self.assertEqual(f["elements"], ["A"])
+        self.assertEqual(f["fix"], {"op": "route_conductors", "folio": 0,
+                                    "conductors": sorted(u[:2])})
+        # a crossing stays a crossing: counted, and not a reason to lose score
+        self.assertEqual(r["crossings"], 1)
+        self.assertEqual(r["dirty_wires"], set())
+        # the fix is a valid op as it stands
+        self.assertIn("routeConductorsByUuid", m._build_script([f["fix"]], "/tmp/out.qet"))
+
+    def test_crossing_wires_with_no_symbol_in_common_get_no_group_fix(self):
+        h = _wire("H", "A", "B", [(0, 50), (200, 50)])
+        v = _wire("V", "C", "D", [(100, 0), (100, 200)])
+        r = self.folio([], [h, v])
+        self.assertNotIn("crossing_at_symbol", self.rules(r))
+
+    def test_a_tangle_over_the_group_limit_is_reported_without_a_fix(self):
+        n = m.ROUTE_GROUP_MAX + 1
+        wires = [_wire("{00000000-0000-4000-8000-%012d}" % k, "A", "B%d" % k,
+                       [(0, 10 * k), (100, 10 * k)]) for k in range(n)]
+        wires.append(_wire("{00000000-0000-4000-8000-999999999999}", "A", "Z",
+                           [(50, -10), (50, 10 * n + 10)]))    # crosses them all
+        r = self.folio([], wires)
+        [f] = [f for f in r["findings"] if f["rule"] == "crossing_at_symbol"]
+        self.assertEqual(len(f["conductors"]), n + 1)
+        self.assertNotIn("fix", f)
 
     def test_extra_bends_for_an_l(self):
         w = _wire("W", "A", "B", [(100, 120), (100, 140), (120, 140), (120, 160),
@@ -5131,6 +5185,53 @@ class Integration(unittest.TestCase):
         self.assertIn("<segment", xml)
         self.assertFalse(self._crosses_the_middle_coil(xml))
 
+    def test_route_conductors_routes_a_group_in_one_undo_step(self):
+        base = self.sb.new()
+        ops = [{"op": "add_folio", "id": "f"}]
+        for k in range(3):
+            ops.append({"op": "add_element", "id": f"a{k}", "folio": "$f", "path": COIL,
+                        "x": 200 + 60 * k, "y": 100})
+            ops.append({"op": "add_element", "id": f"b{k}", "folio": "$f", "path": COIL,
+                        "x": 360 + 60 * k, "y": 300})
+        for k in range(3):
+            ops.append({"op": "add_conductor", "folio": "$f", "from": f"$a{k}", "from_terminal": 1,
+                        "to": f"$b{k}", "to_terminal": 0})
+        made = self.ok(self.sb.edit(base, ops, out="made.qet"))
+        rows = m.tool_conductors(made["output"])["conductors"]
+        uuids = [c["uuid"] for c in rows]
+        self.assertEqual(len(uuids), 3)
+        r = self.ok(self.sb.edit(made["output"], [
+            {"op": "route_conductors", "folio": rows[0]["folio"] - 1,  # rows count from 1
+             "conductors": uuids}],
+            out="routed.qet"))
+        self.assertEqual(r["operations"][-1]["result"], "routed")
+        self.assertNotIn("note", r["operations"][-1])
+        # the arm that must differ: the unrouted file has no hand-made path
+        self.assertNotIn("<segment", Path(made["output"]).read_text(encoding="utf-8"))
+        for c in ET.parse(r["output"]).getroot().iter("conductor"):
+            self.assertGreaterEqual(len(list(c.iter("segment"))), 3)
+
+    def test_route_conductor_steps_out_into_a_narrow_gap(self):
+        """A symbol a few pixels in front of a terminal used to leave the
+        wire on its default path ("no-route"); it now steps out into the
+        gap. With the symbols touching there is still no route."""
+        tr = ("common://10_electric/10_allpole/330_transformers_power_supplies/"
+              "10_transformers/transformateur_triphase.elmt")
+        results = {}
+        for gap in (0, 6):          # px between the two symbols' boxes (90 high)
+            mid = 190 + gap
+            made = self.ok(self.sb.edit(self.sb.new(), [
+                {"op": "add_element", "id": "a", "folio": 0, "path": tr, "x": 200, "y": 100},
+                {"op": "add_element", "id": "m", "folio": 0, "path": tr, "x": 200, "y": mid},
+                {"op": "add_element", "id": "c", "folio": 0, "path": tr, "x": 320, "y": mid + 160},
+                {"op": "add_conductor", "folio": 0, "from": "$a", "from_terminal": 4,
+                 "to": "$c", "to_terminal": 1}], out=f"gap{gap}.qet"))
+            uuid = m.tool_conductors(made["output"])["conductors"][0]["uuid"]
+            r = self.ok(self.sb.edit(made["output"], [
+                {"op": "route_conductor", "folio": 0, "conductor": uuid}], out=f"r{gap}.qet"))
+            results[gap] = r["operations"][-1]["result"]
+        self.assertEqual(results, {0: "no-route", 6: "routed"})
+
     # ---- search and replace ----
 
     def test_search_and_replace_element_info_across_folios(self):
@@ -6497,6 +6598,59 @@ class LayoutIntegration(unittest.TestCase):
         self.assertEqual(self.check(drawn, folio=1)["summary"]["folios"], 1)
         r = m.tool_layout_check(BINARY, drawn, folio=5, elements_dir=ELEMENTS)
         self.assertFalse(r["ok"])
+
+
+@needs_elements
+class LayoutGroupIntegration(unittest.TestCase):
+    """Three phases routed one at a time in a poor order cross; the layout
+    check names them and its one route_conductors fix, applied as given,
+    leaves none."""
+
+    TRANSFORMER = ("common://10_electric/10_allpole/330_transformers_power_supplies/"
+                   "10_transformers/transformateur_triphase.elmt")
+
+    def setUp(self):
+        self.sb = Sandbox()
+
+    def tearDown(self):
+        self.sb.close()
+
+    def check(self, path):
+        r = m.tool_layout_check(BINARY, path, elements_dir=ELEMENTS)
+        self.assertTrue(r["ok"], r.get("hint"))
+        return r
+
+    def test_group_fix_removes_the_crossings_of_a_poor_order(self):
+        ops = [{"op": "add_element", "id": "a", "folio": 0, "path": self.TRANSFORMER,
+                "x": 200, "y": 100},
+               {"op": "add_element", "id": "b", "folio": 0, "path": self.TRANSFORMER,
+                "x": 120, "y": 320}]
+        for k in range(3):       # bottom terminals 3..5 of a to top terminals 0..2 of b
+            ops.append({"op": "add_conductor", "folio": 0, "from": "$a", "from_terminal": 3 + k,
+                        "to": "$b", "to_terminal": k})
+        base = self.sb.edit(self.sb.new(), ops, out="base.qet")
+        self.assertTrue(base["ok"], base.get("hint"))
+        uuids = [c["uuid"] for c in m.tool_conductors(base["output"])["conductors"]]
+        self.assertEqual(len(uuids), 3)
+        # the middle wire first: it takes the lane the outer ones then need
+        poor = self.sb.edit(base["output"], [
+            {"op": "route_conductor", "folio": 0, "conductor": uuids[k]} for k in (1, 0, 2)],
+            out="poor.qet")
+        self.assertTrue(poor["ok"], poor.get("hint"))
+        before = self.check(poor["output"])
+        self.assertEqual(before["summary"]["crossings"], 2)
+        [f] = [f for f in before["findings"] if f["rule"] == "crossing_at_symbol"]
+        # the two wires that cross, not the one that crosses nothing
+        self.assertEqual(len(f["conductors"]), 2)
+        self.assertTrue(set(f["conductors"]) <= set(uuids))
+        self.assertEqual(f["fix"]["op"], "route_conductors")
+        self.assertEqual(f["fix"]["conductors"], f["conductors"])
+        fixed = self.sb.edit(poor["output"], [f["fix"]], out="fixed.qet")
+        self.assertTrue(fixed["ok"], fixed.get("hint"))
+        self.assertEqual(fixed["operations"][-1]["result"], "routed")
+        after = self.check(fixed["output"])
+        self.assertEqual(after["summary"]["crossings"], 0)
+        self.assertEqual(after["summary"]["crossings_at_symbols"], 0)
 
 
 @needs_elements

@@ -490,6 +490,8 @@ set(QET_SRC_FILES
 
   ${QET_DIR}/sources/autoNum/assignvariables.cpp
   ${QET_DIR}/sources/autoNum/assignvariables.h
+  ${QET_DIR}/sources/autoNum/formulavariables.cpp
+  ${QET_DIR}/sources/autoNum/formulavariables.h
   ${QET_DIR}/sources/autoNum/numerotationcontextcommands.cpp
   ${QET_DIR}/sources/autoNum/numerotationcontextcommands.h
   ${QET_DIR}/sources/autoNum/numerotationcontext.cpp
@@ -520,6 +522,8 @@ set(QET_SRC_FILES
   ${QET_DIR}/sources/autoNum/elementautonumschemecommand.h
   ${QET_DIR}/sources/autoNum/ui/counterwarning.cpp
   ${QET_DIR}/sources/autoNum/ui/counterwarning.h
+  ${QET_DIR}/sources/autoNum/ui/formulavariablepicker.cpp
+  ${QET_DIR}/sources/autoNum/ui/formulavariablepicker.h
   ${QET_DIR}/sources/autoNum/ui/pastenumberingimport.cpp
   ${QET_DIR}/sources/autoNum/ui/pastenumberingimport.h
   ${QET_DIR}/sources/autoNum/ui/renumberpreviewdialog.cpp
@@ -1183,12 +1187,12 @@ set(QET_SRC_FILES
   ${QET_DIR}/sources/ui/dimensionpropertiesdialog.h
   ${QET_DIR}/sources/ui/dimensionpropertieswidget.cpp
   ${QET_DIR}/sources/ui/dimensionpropertieswidget.h
+  ${QET_DIR}/sources/ui/foliogroupdialog.cpp
+  ${QET_DIR}/sources/ui/foliogroupdialog.h
   ${QET_DIR}/sources/ui/structureboxpropertieswidget.cpp
   ${QET_DIR}/sources/ui/structureboxpropertieswidget.h
   ${QET_DIR}/sources/ui/thirdpartybinaryinstalldialog.cpp
   ${QET_DIR}/sources/ui/thirdpartybinaryinstalldialog.h
-  ${QET_DIR}/sources/ui/foliogroupdialog.cpp
-  ${QET_DIR}/sources/ui/foliogroupdialog.h
   ${QET_DIR}/sources/ui/titleblockpropertieswidget.cpp
   ${QET_DIR}/sources/ui/titleblockpropertieswidget.h
   ${QET_DIR}/sources/ui/splitwirenumbersdialog.cpp
@@ -1280,10 +1284,10 @@ set(QET_SRC_FILES
   ${QET_DIR}/sources/undocommand/movegraphicsitemcommand.cpp
   ${QET_DIR}/sources/undocommand/movegraphicsitemcommand.h
 
-  ${QET_DIR}/sources/utils/foliogroupselection.cpp
-  ${QET_DIR}/sources/utils/foliogroupselection.h
   ${QET_DIR}/sources/utils/conductorcreator.cpp
   ${QET_DIR}/sources/utils/conductorcreator.h
+  ${QET_DIR}/sources/utils/foliogroupselection.cpp
+  ${QET_DIR}/sources/utils/foliogroupselection.h
   ${QET_DIR}/sources/utils/colordialogdoubleclick.cpp
   ${QET_DIR}/sources/utils/colordialogdoubleclick.h
   ${QET_DIR}/sources/utils/dialogplacement.cpp

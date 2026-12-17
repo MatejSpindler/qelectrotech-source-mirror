@@ -22,6 +22,8 @@
 #include <cmath>
 #include <limits>
 #include <queue>
+#include <random>
+#include <set>
 #include <vector>
 
 namespace {
@@ -40,6 +42,9 @@ constexpr qreal bend_steps   = 3.0;
 constexpr qreal along_factor = 3.0;
 	///Each crossing of another wire costs two grid steps
 constexpr qreal cross_steps  = 2.0;
+	///The least free gap a wire will step into when it has no room for the
+	///usual margin: 2 px of clearance on each side
+constexpr qreal min_tight_gap = 4.0;
 
 QPointF step(Direction d)
 {
@@ -224,10 +229,55 @@ std::vector<qreal> edgeCosts(bool horizontal,
 	return cost;
 }
 
+	///The last resort for a terminal that faces another symbol close by:
+	///a point in the free gap between its own symbol and that one, half
+	///way, so a wire can step out and turn along the gap. @p own is the
+	///terminal's own symbol, when known; @p others are the other symbols
+	///without any margin. NoSymbolAhead when nothing is in the way, then
+	///the usual exit is used; TooTight when the gap is under min_tight_gap.
+enum class Tight { NoSymbolAhead, Found, TooTight };
+
+Tight tightExit(const QPointF &dock, Direction d, const QRectF &own,
+			   const QList<QRectF> &others, QPointF &out)
+{
+	const QPointF s = step(d);
+	const bool horizontal = s.x() != 0;
+		// Where the wire is clear of its own symbol, along its way out
+	qreal lo = horizontal ? dock.x() : dock.y();
+	if (own.isValid()) {
+		const qreal edge = horizontal ? (s.x() > 0 ? own.right() : own.left())
+									  : (s.y() > 0 ? own.bottom() : own.top());
+		if ((edge - lo) * (horizontal ? s.x() : s.y()) > 0) lo = edge;
+	}
+		// The nearest other symbol the wire would run into
+	const qreal across = horizontal ? dock.y() : dock.x();
+	qreal near_face = std::numeric_limits<qreal>::infinity();
+	const qreal dir = horizontal ? s.x() : s.y();
+	for (const QRectF &o : others) {
+		const qreal a0 = horizontal ? o.top() : o.left();
+		const qreal a1 = horizontal ? o.bottom() : o.right();
+		if (!(across > a0 + eps && across < a1 - eps)) continue;
+		const qreal face = horizontal ? (dir > 0 ? o.left() : o.right())
+									  : (dir > 0 ? o.top() : o.bottom());
+		const qreal ahead = (face - lo) * dir;
+		if (ahead < -eps) continue;
+		near_face = std::min(near_face, ahead);
+	}
+	if (!(near_face < std::numeric_limits<qreal>::infinity())) return Tight::NoSymbolAhead;
+	if (near_face < min_tight_gap) return Tight::TooTight;
+	const qreal at = lo + dir * near_face / 2;
+	out = horizontal ? QPointF(at, dock.y()) : QPointF(dock.x(), at);
+	return Tight::Found;
+}
+
 } // namespace
 
-ConductorRouter::Result ConductorRouter::route(const Request &r)
+namespace
 {
+
+ConductorRouter::Result routeOnce(const ConductorRouter::Request &r, bool tight)
+{
+	using namespace ConductorRouter;
 	Result result;
 	if (r.grid <= 0) {
 		result.error = QStringLiteral("the grid step must be positive");
@@ -245,7 +295,8 @@ ConductorRouter::Result ConductorRouter::route(const Request &r)
 		if (!own && ((own1.isValid() && n.contains(own1))
 					 || (own2.isValid() && n.contains(own2))))
 			continue;
-		const QRectF padded = n.adjusted(-r.margin, -r.margin, r.margin, r.margin);
+		const qreal margin = tight ? 0 : r.margin;
+		const QRectF padded = n.adjusted(-margin, -margin, margin, margin);
 		obstacles << padded;
 		if (!own) {
 			others << padded;
@@ -299,8 +350,18 @@ ConductorRouter::Result ConductorRouter::route(const Request &r)
 	}
 
 	QPointF s1, s2;
-	if (!exitPoint(r.start, r.start_direction, r, obstacles, other_symbols, own1.isValid(), s1)
-		|| !exitPoint(r.end, r.end_direction, r, obstacles, other_symbols, own2.isValid(), s2)) {
+		// With no margin to keep, a symbol close in front of a terminal
+		// is stepped into the gap of, not the way the usual exit goes
+	auto leave = [&](const QPointF &dock, Direction d, const QRectF &own, QPointF &out) {
+		if (tight) {
+			const Tight t = tightExit(dock, d, own, other_symbols, out);
+			if (t != Tight::NoSymbolAhead) return t == Tight::Found;
+		}
+		return exitPoint(dock, d, r, obstacles, other_symbols, own.isValid(), out);
+	};
+	const bool out1 = leave(r.start, r.start_direction, own1, s1);
+	const bool out2 = leave(r.end, r.end_direction, own2, s2);
+	if (!out1 || !out2) {
 		result.error = QStringLiteral("a terminal points straight into another symbol, "
 									  "or has no way out of the symbols around it");
 		return result;
@@ -429,5 +490,148 @@ ConductorRouter::Result ConductorRouter::route(const Request &r)
 	for (const QPointF &p : corners)
 		if (result.points.last() != p) result.points << p;
 	if (result.points.last() != r.end) result.points << r.end;
+	return result;
+}
+
+} // namespace
+
+ConductorRouter::Result ConductorRouter::route(const Request &r)
+{
+	Result result = routeOnce(r, false);
+	if (!result.points.isEmpty() || r.grid <= 0) return result;
+		// No way with the usual room round the symbols: a terminal can
+		// face another symbol so close that the margin leaves it no
+		// exit. Try again with no margin and a step out into the gap.
+	const Result tight = routeOnce(r, true);
+	return tight.points.isEmpty() ? result : tight;
+}
+
+bool ConductorRouter::Score::operator<(const Score &o) const
+{
+	if (crossings != o.crossings) return crossings < o.crossings;
+	if (bends != o.bends) return bends < o.bends;
+	return length < o.length - eps;
+}
+
+namespace {
+
+int crossingsOfSegments(const QPointF &a1, const QPointF &a2, const QPointF &b1, const QPointF &b2)
+{
+	const bool a_vertical = std::abs(a1.x() - a2.x()) < eps;
+	const bool b_vertical = std::abs(b1.x() - b2.x()) < eps;
+	const QRectF a = QRectF(a1, a2).normalized(), b = QRectF(b1, b2).normalized();
+	if (a_vertical == b_vertical) {
+			// parallel: a shared stretch, on the same line
+		const qreal da = a_vertical ? std::abs(a1.x() - b1.x()) : std::abs(a1.y() - b1.y());
+		if (da > eps) return 0;
+		const qreal overlap = a_vertical
+			? std::min(a.bottom(), b.bottom()) - std::max(a.top(), b.top())
+			: std::min(a.right(), b.right()) - std::max(a.left(), b.left());
+		return overlap > eps ? 1 : 0;
+	}
+	const QRectF &v = a_vertical ? a : b, &h = a_vertical ? b : a;
+	return (v.left() > h.left() + eps && v.left() < h.right() - eps
+			&& h.top() > v.top() + eps && h.top() < v.bottom() - eps) ? 1 : 0;
+}
+
+ConductorRouter::Score scoreOf(const QList<ConductorRouter::Result> &routes,
+							   const QList<ConductorRouter::Request> &requests)
+{
+	ConductorRouter::Score score;
+	for (int i = 0; i < routes.size(); ++i) {
+		const QList<QPointF> &p = routes.at(i).points;
+		for (int j = i + 1; j < routes.size(); ++j)
+			score.crossings += ConductorRouter::crossings(p, routes.at(j).points);
+		for (const QVector<QPointF> &w : requests.at(i).wires)
+			score.crossings += ConductorRouter::crossings(p, QList<QPointF>(w.begin(), w.end()));
+		for (int k = 0; k + 1 < p.size(); ++k) {
+			score.length += std::abs(p.at(k + 1).x() - p.at(k).x())
+						  + std::abs(p.at(k + 1).y() - p.at(k).y());
+			if (k + 2 < p.size()) {
+				const bool v1 = std::abs(p.at(k).x() - p.at(k + 1).x()) < eps;
+				const bool v2 = std::abs(p.at(k + 1).x() - p.at(k + 2).x()) < eps;
+				if (v1 != v2) ++score.bends;
+			}
+		}
+	}
+	return score;
+}
+
+} // namespace
+
+int ConductorRouter::crossings(const QList<QPointF> &a, const QList<QPointF> &b)
+{
+	int n = 0;
+	for (int i = 0; i + 1 < a.size(); ++i)
+		for (int j = 0; j + 1 < b.size(); ++j)
+			n += crossingsOfSegments(a.at(i), a.at(i + 1), b.at(j), b.at(j + 1));
+	return n;
+}
+
+ConductorRouter::GroupResult ConductorRouter::routeGroup(const QList<Request> &requests,
+														 const GroupOptions &options)
+{
+	GroupResult result;
+	const int n = requests.size();
+	if (n == 0) return result;
+	if (n > options.max_wires) {
+		result.error = QStringLiteral("a group is limited to %1 wires").arg(options.max_wires);
+		return result;
+	}
+
+		// The orders to try
+	std::vector<std::vector<int>> orders;
+	std::vector<int> base(static_cast<size_t>(n), 0);
+	for (int i = 0; i < n; ++i) base[size_t(i)] = i;
+	if (n <= options.exhaustive_up_to) {
+		std::vector<int> p = base;
+		do orders.push_back(p); while (std::next_permutation(p.begin(), p.end()));
+	} else {
+		std::set<std::vector<int>> seen;
+		const auto add = [&](const std::vector<int> &o) {
+			if (seen.insert(o).second) orders.push_back(o);
+		};
+		add(base);
+		add(std::vector<int>(base.rbegin(), base.rend()));
+		std::mt19937 rng(1);
+		std::vector<int> p = base;
+		for (int k = 0; k < options.random_orders; ++k) {
+			std::shuffle(p.begin(), p.end(), rng);
+			add(p);
+		}
+	}
+
+	bool found = false;
+	QString first_error;
+	for (const std::vector<int> &order : orders) {
+		QList<Result> routes;
+		for (int i = 0; i < n; ++i) routes << Result();
+		QVector<QVector<QPointF>> routed;
+		bool ok = true;
+		for (int idx : order) {
+			Request r = requests.at(idx);
+			for (const QVector<QPointF> &w : routed) r.wires << w;
+			const Result one = route(r);
+			if (one.points.isEmpty()) {
+				if (first_error.isEmpty()) first_error = one.error;
+				ok = false;
+				break;
+			}
+			routes[idx] = one;
+			routed << QVector<QPointF>(one.points.begin(), one.points.end());
+		}
+		++result.orders_tried;
+		if (!ok) continue;
+		const Score score = scoreOf(routes, requests);
+		if (!found || score < result.score) {
+			found = true;
+			result.routes = routes;
+			result.score = score;
+			result.order.clear();
+			for (int idx : order) result.order << idx;
+		}
+	}
+	if (!found) result.error = first_error.isEmpty()
+		? QStringLiteral("no order of the wires could be routed") : first_error;
 	return result;
 }
